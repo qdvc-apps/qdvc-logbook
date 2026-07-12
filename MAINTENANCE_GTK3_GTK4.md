@@ -1,0 +1,181 @@
+# MAINTENANCE_GTK3_GTK4.md
+
+An element-by-element comparison of how **QDVC Logbook**'s user interface is
+built in **GTK 3** (the `qdvc/gtk3/` package) versus **GTK 4 / libadwaita** (the
+`qdvc/gtk4/` package), and *why* each GTK 4 choice was made. Both UIs sit on the
+same GTK-free core (`qdvc/workspace.py`, `models.py`, `cadence.py`,
+`markdown_io.py`, `naming.py`, `config.py`, `platform_utils.py`, and the shared
+`ui_prefs.py`); only the view layer differs. Neither front-end imports the other.
+
+It doubles as a worked example for porting a three-pane GTK 3 / PyGObject app to
+a parallel GTK 4 / libadwaita UI. Where a decision follows the GNOME Human
+Interface Guidelines (HIG), that is called out.
+
+> Scope note: this document is about the *view* layer. The model, scheduling,
+> YAML/CSV handling, naming rules, and settings are unchanged and shared;
+> neither UI reimplements them.
+
+## Contents
+
+- Choosing the backend (dispatcher & config)
+- Application object & entry point
+- Actions, accelerators & the command layer
+- Window shell & the three-pane layout
+- The filter sidebar
+- The task list: TreeView/ListStore vs ListView + factories
+- The detail pane, history list & "My notes"
+- The cadence picker
+- Dialogs & the death of run()
+- Preferences
+- Destructive confirmation & About
+- Data-binding cheat-sheet
+
+---
+
+## Choosing the backend (dispatcher & config)
+
+Identical for both: `qdvc_logbook.py` selects a backend *before* importing GTK
+(CLI flag → `config.ui_backend` → `"gtk3"` default) and imports only the chosen
+one. Neither front-end can therefore assume the other's libraries are present.
+Switching backends in Preferences writes the config and applies on next launch,
+because the toolkit is fixed at import time.
+
+## Application object & entry point
+
+| | GTK 3 (`gtk3_app.py`) | GTK 4 (`gtk4_app.py`) |
+|---|---|---|
+| Base class | `Gtk.Application` | `Adw.Application` (initialises libadwaita styling) |
+| Window built in | `do_activate` | `do_activate` |
+| Icon | `Gtk.Window.set_default_icon_name("appointment-soon")` in `do_startup` | window `set_icon_name`; `Adw.AboutWindow` gets `application_icon` |
+| Accelerators | (menu-driven; few) | installed in `do_startup` from an `ACCELS` dict, keyed by `win.*` action |
+| WM class | `GLib.set_prgname("qdvc-logbook")` | same — both must match the `.desktop` `StartupWMClass` |
+
+Both use `Gio.ApplicationFlags.HANDLES_OPEN` and implement `do_open` to open a
+workspace path passed on the command line.
+
+## Actions, accelerators & the command layer
+
+GTK 3 wires buttons and menu items directly to handler methods, and builds its
+primary menu as a `Gtk.Menu` of `Gtk.MenuItem`s. GTK 4 follows the HIG command
+pattern: the window installs `Gio.SimpleAction`s (`win.open-workspace`,
+`win.add-task`, `win.record-run`, `win.reload`, `win.preferences`, `win.quit`,
+…) via `_install_actions`, header buttons use `set_action_name`, the primary
+menu is a `Gio.Menu`, and the application binds accelerators to those action
+names. One action then drives a button, a menu item, and a shortcut together.
+
+## Window shell & the three-pane layout
+
+| Concern | GTK 3 | GTK 4 / libadwaita |
+|---|---|---|
+| Window | `Gtk.ApplicationWindow` + `Gtk.HeaderBar` (via `set_titlebar`) | `Adw.ApplicationWindow` + `Adw.ToolbarView` + `Adw.HeaderBar` |
+| Overall split | `Gtk.Paned` (filters) → nested `Gtk.Paned` (list \| detail) | `Adw.OverlaySplitView` (sidebar = filters) whose content is a `Gtk.Paned` (list \| detail) |
+| Empty state | a `Gtk.InfoBar` shown until a workspace opens | an `Adw.Banner` revealed until a workspace opens |
+| Adding children | `container.add(child)` / `pack_start` | `set_child` / `append`; `Adw.ToolbarView.add_top_bar` for headers |
+
+The GTK 4 sidebar is a first-class `Adw.OverlaySplitView` region (collapsible,
+HIG-friendly) rather than just the first pane of a `Gtk.Paned`.
+
+## The filter sidebar
+
+GTK 3 uses a `Gtk.TreeView` backed by a two-column `Gtk.ListStore`
+(`filter_id`, `label`) with headers hidden. GTK 4 uses a `Gtk.ListView` with a
+`Gtk.SingleSelection` over a `Gio.ListStore` of boxed `TaskRow` objects, styled
+with the `.navigation-sidebar` CSS class, and a `Gtk.SignalListItemFactory`
+that binds each row's `label` onto a `Gtk.Label`. In both, selecting a filter
+sets `current_filter` and calls `_refresh_tasks()`.
+
+## The task list: TreeView/ListStore vs ListView + factories
+
+This is the biggest structural difference.
+
+**GTK 3** — a `Gtk.TreeView` over a `Gtk.ListStore` with columns for
+`task_id`, title, cadence, last run, next due, status, and a hidden foreground
+colour. `Gtk.TreeViewColumn`s use `Gtk.CellRendererText`, with the status colour
+bound through the `foreground` attribute so overdue rows render red, due-soon
+blue, and so on. Right-click is handled in `button-press-event`, popping a
+`Gtk.Menu` at the pointer.
+
+**GTK 4** — a `Gtk.ListView` with a `Gtk.SingleSelection` over a
+`Gio.ListStore` of `TaskRow` GObjects. A `Gtk.SignalListItemFactory` builds each
+row (`setup`) as a two-line box — a `.heading` title over a `.dim-label`
+subtitle carrying "cadence · status · due" — and fills it (`bind`) from the
+item. Row activation is the `activate` signal. There is no cell-renderer colour
+attribute; status is conveyed through the subtitle text and CSS classes rather
+than a raw foreground colour, per the HIG.
+
+The list content itself (which tasks, in what order) comes from the shared
+`sort_tasks_by_due()` in `ui_prefs.py`, so both lists always agree.
+
+## The detail pane, history list & "My notes"
+
+Both build a vertical box holding: a bold title, a metadata block (cadence,
+status, next due, run count, category, description), an action row (Record run /
+Edit / (de)activate / delete), a run-history list, and a "My notes" Markdown
+editor with Save and "Open in editor" buttons.
+
+- History list: GTK 3 uses a small `Gtk.TreeView`/`ListStore`; GTK 4 reuses the
+  same factory pattern as the sidebar over a `Gio.ListStore`.
+- Notes editor: both use a `Gtk.TextView` with a lightweight
+  `MarkdownHighlighter` (`gtk3_md_highlight.py` / `gtk4_md_highlight.py`) that
+  tags headings, emphasis, code, bullets, and quotes. The GTK 3 highlighter
+  sets explicit colours; the GTK 4 one leans on weight/style so it adapts to
+  light/dark themes. Editing enables Save; saving writes through
+  `Workspace.save_entry_notes`.
+
+## The cadence picker
+
+Same job, different idioms. GTK 3 (`gtk3_cadence_picker.py`) is a `Gtk.Box` with
+a `Gtk.ComboBoxText` "kind" chooser and three rows (`SpinButton` + unit combo /
+day combo / weekday combo), showing whichever matches the kind. GTK 4
+(`gtk4_cadence_picker.py`) is an `Adw.PreferencesGroup` of `Adw.ComboRow` /
+`Adw.SpinRow` rows toggled the same way. Both expose one method, `get_spec()`,
+returning a normalised cadence dict, and both feed off the option tables in
+`ui_prefs.py`, so adding a cadence unit is a one-place change.
+
+## Dialogs & the death of run()
+
+GTK 3 dialogs subclass `Gtk.Dialog` and use the synchronous
+`run_and_collect()` loop (`dialog.run()` blocks, returns a response, and the
+caller reads the widgets). GTK 4 removed `Gtk.Dialog.run()`, so `gtk4_dialogs.py`
+implements the task editor and record-run dialog as `Adw.Window`s that take an
+`on_done` callback and invoke it with a data dict (or `None` on cancel). Callers
+therefore pass a closure that performs the mutation instead of reading a return
+value. This is the single most invasive difference when porting flow code.
+
+The record-run dialog in both toolkits recomputes and shows the next-due date
+live as you edit the date, and adds the "recorded early, so the schedule
+rebases" hint when the run date precedes the current due date — the same
+`cadence.next_due` call underneath.
+
+## Preferences
+
+GTK 3 (`gtk3_preferences.py`) is a `Gtk.Dialog` with a grid: a
+`Gtk.ComboBoxText` backend switch labelled "Interface (needs restart)" and a
+`Gtk.SpinButton` for the "due soon" horizon. GTK 4 (`gtk4_preferences.py`) is an
+`Adw.PreferencesWindow` with an `Adw.ComboRow` (subtitle "Takes effect on next
+launch") and an `Adw.SpinRow`. Both write straight to `Config` on change.
+
+## Destructive confirmation & About
+
+Deleting a task needs a keep-history-or-not choice. GTK 3 uses a
+`Gtk.MessageDialog` with an extra `Gtk.CheckButton` ("Also delete recorded
+history"). GTK 4 uses an `Adw.MessageDialog` with three responses — Cancel /
+"Delete task, keep history" / "Delete everything" — the last marked
+`DESTRUCTIVE`, matching the HIG's preference for labelled responses over an
+in-dialog checkbox. About is a `Gtk.AboutDialog` in GTK 3 and an
+`Adw.AboutWindow` in GTK 4.
+
+## Data-binding cheat-sheet
+
+| Task | GTK 3 | GTK 4 |
+|---|---|---|
+| Tabular/list model | `Gtk.ListStore` (typed columns) | `Gio.ListStore` of GObjects + `Gtk.SingleSelection` |
+| Row rendering | `Gtk.TreeViewColumn` + `CellRenderer*` | `Gtk.SignalListItemFactory` (`setup`/`bind`) |
+| Per-row colour | cell `foreground` attribute | CSS classes / subtitle text |
+| Editable combo | `Gtk.ComboBoxText` | `Adw.ComboRow` over a `Gtk.StringList` |
+| Number entry | `Gtk.SpinButton` | `Adw.SpinRow` |
+| Text field w/ label | grid label + `Gtk.Entry` | `Adw.EntryRow` |
+| Modal input | `Gtk.Dialog` + `run()` | `Adw.Window` + `on_done` callback |
+| Confirm | `Gtk.MessageDialog` | `Adw.MessageDialog` w/ named responses |
+| File picker | `Gtk.FileChooserDialog` (`run()`) | `Gtk.FileDialog` (async `select_folder`) |
+| Menu | `Gtk.Menu`/`Gtk.MenuItem` | `Gio.Menu` + `Gio.SimpleAction` |
