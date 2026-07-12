@@ -31,15 +31,21 @@ occurrence.
   - *Interval* — every N days, weeks, or months (rebases from the last run).
   - *Day of the month* — the first day, the last day, or a specific day.
   - *Weekday* — every Monday, every Friday, and so on.
-- **Record runs** — log each completion with the date it happened and notes in
-  Markdown. Recording a run early rebases interval cadences automatically, and
-  the dialog tells you the new due date before you commit.
+- **Record runs** — log each completion by picking the date from a calendar and
+  jotting notes in Markdown. Recording a run early rebases interval cadences
+  automatically, and the dialog tells you the new due date before you commit.
 - **See what's due** — a filterable, colour-coded task list sorted by urgency
   (overdue, due today, due soon, scheduled), with per-category filters.
+- **Calendar view & ICS export** — visualise recorded and upcoming runs on a
+  month calendar (Ctrl+K), and export the projected schedule to an `.ics` file
+  (Ctrl+E) to import into any calendar app.
 - **Keep notes per run** — every recorded run has its own "My notes" Markdown
   file you can edit inside the app or open in your own text editor.
+- **Keyboard shortcuts** — common actions have accelerators, listed under
+  Help → Keyboard Shortcuts (Ctrl+?); the GTK 3 and GTK 4 shortcuts match.
 - **Switch interface** — pick GTK 3 or GTK 4 / libadwaita from Preferences (or
-  a command-line flag); the choice is remembered.
+  a command-line flag); the choice is remembered. In the GTK 3 interface you can
+  also choose whether toolbar labels sit beside or below the icons.
 
 ## Requirements
 
@@ -96,7 +102,7 @@ A *workspace* is just a folder. When you open one, the app writes:
   as an inactive task so history is never lost.
 
 Application preferences (last workspace, window size, chosen interface, the
-"due soon" horizon) live separately in
+toolbar label placement, the "due soon" horizon) live separately in
 `$XDG_CONFIG_HOME/qdvc-logbook/config.yml` (usually
 `~/.config/qdvc-logbook/config.yml`) and never contain task data.
 

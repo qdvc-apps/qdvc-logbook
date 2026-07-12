@@ -25,11 +25,14 @@ from gi.repository import Gtk, Gdk, Pango  # noqa: E402
 
 from .. import APP_NAME, ICON_NAME, __version__
 from ..platform_utils import open_with_text_editor, reveal_in_file_manager
-from ..ui_prefs import STATUS_LABELS, format_due, sort_tasks_by_due
+from ..ui_prefs import (SHORTCUTS, STATUS_LABELS, TOOLBAR_TEXT_BESIDE,
+                        format_due, sort_tasks_by_due)
 from ..workspace import Workspace
+from .gtk3_calendar import CalendarWindow
 from .gtk3_md_highlight import MarkdownHighlighter
 from .gtk3_preferences import PreferencesDialog
 from .gtk3_record_dialog import RecordRunDialog
+from .gtk3_shortcuts import ShortcutsDialog
 from .gtk3_task_dialog import TaskDialog
 
 # Filter identifiers used by the left pane.
@@ -49,24 +52,28 @@ STATUS_COLORS = {
 
 
 def _menu_item(label, icon_name=None):
-    """An image menu item built without the deprecated ImageMenuItem.
+    """A menu item with an optional leading icon, GNOME 2 / MATE style.
 
-    Uses a Box with a Gtk.Image + label inside a plain MenuItem, matching the
-    classic look while staying off deprecated widgets.
+    Uses ``Gtk.ImageMenuItem`` (deprecated in GTK 3, but the idiomatic way to
+    get icons in menus and what the sibling QDVC apps use), with
+    ``set_always_show_image`` so the icon shows even on themes that hide menu
+    icons by default. Building the item this way avoids the extra left-hand
+    padding a hand-rolled ``Box`` inside a plain ``Gtk.MenuItem`` introduces.
+    Falls back to a plain ``Gtk.MenuItem`` if ``ImageMenuItem`` is unavailable.
     """
-    item = Gtk.MenuItem()
-    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-    if icon_name:
+    if not icon_name:
+        item = Gtk.MenuItem(label=label)
+        item._label = item.get_child()
+        return item
+    try:
+        item = Gtk.ImageMenuItem(label=label)
         img = Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.MENU)
-    else:
-        img = Gtk.Image()
-        img.set_size_request(16, 16)
-    box.pack_start(img, False, False, 0)
-    lbl = Gtk.Label(label=label, xalign=0)
-    box.pack_start(lbl, True, True, 0)
-    item.add(box)
-    item._label = lbl
-    return item
+        item.set_image(img)
+        item.set_always_show_image(True)
+        item._label = item.get_child()
+        return item
+    except (AttributeError, TypeError):
+        return Gtk.MenuItem(label=label)
 
 
 class MainWindow(Gtk.ApplicationWindow):
@@ -208,8 +215,22 @@ class MainWindow(Gtk.ApplicationWindow):
 
         menu.append(Gtk.SeparatorMenuItem())
 
+        self.mi_calendar = _menu_item("Calendar View\u2026", "x-office-calendar")
+        self.mi_calendar.connect("activate", self._on_calendar)
+        self._accel(self.mi_calendar, Gdk.KEY_k, Gdk.ModifierType.CONTROL_MASK)
+        menu.append(self.mi_calendar)
+
+        self.mi_export = _menu_item("Export Schedule to ICS\u2026",
+                                    "document-save-as")
+        self.mi_export.connect("activate", self._on_export_ics)
+        self._accel(self.mi_export, Gdk.KEY_e, Gdk.ModifierType.CONTROL_MASK)
+        menu.append(self.mi_export)
+
+        menu.append(Gtk.SeparatorMenuItem())
+
         self.mi_delete = _menu_item("Delete Task\u2026", "edit-delete")
         self.mi_delete.connect("activate", self._on_delete_task)
+        self._accel(self.mi_delete, Gdk.KEY_Delete, 0)
         menu.append(self.mi_delete)
         return top
 
@@ -242,6 +263,11 @@ class MainWindow(Gtk.ApplicationWindow):
         top = Gtk.MenuItem(label="Help")
         menu = Gtk.Menu()
         top.set_submenu(menu)
+        mi_keys = _menu_item("Keyboard Shortcuts",
+                             "preferences-desktop-keyboard")
+        mi_keys.connect("activate", self._on_shortcuts)
+        self._accel(mi_keys, Gdk.KEY_question, Gdk.ModifierType.CONTROL_MASK)
+        menu.append(mi_keys)
         mi_about = _menu_item("About", "help-about")
         mi_about.connect("activate", self._on_about)
         menu.append(mi_about)
@@ -306,6 +332,14 @@ class MainWindow(Gtk.ApplicationWindow):
 
         tb.insert(Gtk.SeparatorToolItem(), -1)
 
+        self.tb_calendar = Gtk.ToolButton.new(
+            Gtk.Image.new_from_icon_name("x-office-calendar",
+                                         Gtk.IconSize.LARGE_TOOLBAR),
+            "Calendar")
+        self.tb_calendar.set_tooltip_text("Open the calendar view (Ctrl+K)")
+        self.tb_calendar.connect("clicked", self._on_calendar)
+        tb.insert(self.tb_calendar, -1)
+
         self.tb_reload = Gtk.ToolButton.new(
             Gtk.Image.new_from_icon_name("view-refresh",
                                          Gtk.IconSize.LARGE_TOOLBAR),
@@ -315,8 +349,21 @@ class MainWindow(Gtk.ApplicationWindow):
         self.tb_reload.connect("clicked", lambda *_: self._reload())
         tb.insert(self.tb_reload, -1)
 
-        tb.set_style(Gtk.ToolbarStyle.BOTH_HORIZ)
+        self._apply_toolbar_style()
         return tb
+
+    def _toolbar_style_enum(self):
+        """Map the stored preference to a Gtk.ToolbarStyle.
+
+        BOTH_HORIZ shows the label beside the icon; BOTH shows it underneath.
+        """
+        if self.config.toolbar_style == TOOLBAR_TEXT_BESIDE:
+            return Gtk.ToolbarStyle.BOTH_HORIZ
+        return Gtk.ToolbarStyle.BOTH
+
+    def _apply_toolbar_style(self):
+        """(Re)apply the toolbar text placement from the current preference."""
+        self.toolbar.set_style(self._toolbar_style_enum())
 
     # ==================================================================
     # Body: three-pane work area
@@ -832,6 +879,51 @@ class MainWindow(Gtk.ApplicationWindow):
                 f"on {data['run_date'].isoformat()}.")
 
     # ==================================================================
+    # Calendar & ICS export
+    # ==================================================================
+    def _on_calendar(self, _w):
+        if not self.workspace:
+            return
+        win = CalendarWindow(self, self.workspace, self.config)
+        win.show_all()
+        win.present()
+
+    def _on_export_ics(self, _w):
+        if not self.workspace:
+            return
+        from datetime import date
+        from .. import ics
+        from ..project import project_all
+        dlg = Gtk.FileChooserDialog(
+            title="Export Schedule to ICS", parent=self,
+            action=Gtk.FileChooserAction.SAVE)
+        dlg.add_buttons("_Cancel", Gtk.ResponseType.CANCEL,
+                        "_Save", Gtk.ResponseType.OK)
+        dlg.set_current_name(f"{self.workspace.root.name}-schedule.ics")
+        dlg.set_do_overwrite_confirmation(True)
+        if dlg.run() == Gtk.ResponseType.OK:
+            path = dlg.get_filename()
+            if not path.lower().endswith(".ics"):
+                path += ".ics"
+            today = date.today()
+            start = today.replace(day=1)
+            end = today.replace(year=today.year + 1)
+            occ = project_all(self.workspace.all_tasks(), start, end)
+            try:
+                ics.write_calendar(path, occ,
+                                   calendar_name=self.workspace.root.name)
+                self._set_status(
+                    f"Exported {len(occ)} occurrence(s) to {path}.")
+            except OSError as exc:
+                self._warn(f"Could not write the ICS file: {exc}")
+        dlg.destroy()
+
+    def _on_shortcuts(self, _w):
+        dlg = ShortcutsDialog(self)
+        dlg.run()
+        dlg.destroy()
+
+    # ==================================================================
     # View toggles
     # ==================================================================
     def _on_toggle_sidebar(self, item):
@@ -847,6 +939,7 @@ class MainWindow(Gtk.ApplicationWindow):
         dlg = PreferencesDialog(self, self.config)
         dlg.run()
         dlg.destroy()
+        self._apply_toolbar_style()
         self._populate_filters()
         self._refresh_tasks()
 
@@ -860,11 +953,19 @@ class MainWindow(Gtk.ApplicationWindow):
         about.run()
         about.destroy()
 
+    def _warn(self, message):
+        dlg = Gtk.MessageDialog(transient_for=self, modal=True,
+                                message_type=Gtk.MessageType.WARNING,
+                                buttons=Gtk.ButtonsType.OK, text=message)
+        dlg.run()
+        dlg.destroy()
+
     def _update_actions_sensitivity(self):
         has_ws = self.workspace is not None
         has_task = self.selected_task is not None
         for w in (self.mi_close, self.mi_reload, self.mi_reveal, self.mi_add,
-                  self.tb_add, self.tb_reload):
+                  self.mi_calendar, self.mi_export, self.tb_add,
+                  self.tb_reload, self.tb_calendar):
             w.set_sensitive(has_ws)
         for w in (self.mi_record, self.mi_edit, self.mi_toggle, self.mi_delete,
                   self.tb_record, self.tb_edit):

@@ -25,7 +25,10 @@ Interface Guidelines (HIG), that is called out.
 - The task list: TreeView/ListStore vs ListView + factories
 - The detail pane, history list & "My notes"
 - The cadence picker
+- Date input: pickers
 - Dialogs & the death of run()
+- Calendar view & ICS export
+- Keyboard shortcuts
 - Preferences
 - Destructive confirmation & About
 - Data-binding cheat-sheet
@@ -57,21 +60,25 @@ workspace path passed on the command line.
 
 The two toolkits take opposite houses here, on purpose. **GTK 3 uses the classic
 GNOME 2-era command surface**: a `Gtk.MenuBar` with File / Edit / Task / View /
-Help menus built from `Gtk.MenuItem`s (via a small `_menu_item` helper that puts
-a themed `Gtk.Image` beside the label without the deprecated
-`Gtk.ImageMenuItem`), a `Gtk.Toolbar` of `Gtk.ToolButton`s in
-`BOTH_HORIZ` (icon-beside-label) style, and a `Gtk.AccelGroup` on the window so
-Ctrl+O, Ctrl+N, Ctrl+Enter, F2, F5, and so on appear next to their menu items.
-Menu items and tool buttons connect straight to handler methods, and
-`_update_actions_sensitivity()` enables or greys them as a workspace and a task
-become selected.
+Help menus built from `Gtk.MenuItem`s (via a small `_menu_item` helper that
+wraps `Gtk.ImageMenuItem` with `set_always_show_image`, the idiomatic way to get
+themed icons in menus and what the sibling QDVC apps use; a hand-rolled `Box`
+inside a plain `MenuItem` was rejected because it adds stray left-hand padding),
+a `Gtk.Toolbar` of `Gtk.ToolButton`s whose label placement (beside vs below the
+icon) follows the `toolbar_style` preference, and a `Gtk.AccelGroup` on the
+window so Ctrl+O/N/R/K/E, F2, Delete, F5, F9/F10, Ctrl+comma, Ctrl+?, and Ctrl+Q
+appear next to their menu items. Menu items and tool buttons connect straight to
+handler methods, and `_update_actions_sensitivity()` enables or greys them as a
+workspace and a task become selected.
 
 **GTK 4 follows the modern HIG command pattern** instead: the window installs
 `Gio.SimpleAction`s (`win.open-workspace`, `win.add-task`, `win.record-run`,
-`win.reload`, `win.preferences`, `win.quit`, …) via `_install_actions`, header
-buttons use `set_action_name`, the primary menu is a `Gio.Menu`, and the
-application binds accelerators to those action names. One action then drives a
-button, a menu item, and a shortcut together.
+`win.edit-task`, `win.delete-task`, `win.calendar`, `win.export-ics`,
+`win.reload`, `win.refresh-view`, `win.preferences`, `win.shortcuts`,
+`win.quit`) via `_install_actions`, header buttons use `set_action_name`, the
+primary menu is a sectioned `Gio.Menu`, and the application binds the same
+accelerators (from the `ACCELS` dict) to those action names. One action then
+drives a button, a menu item, and a shortcut together.
 
 ## Window shell & the three-pane layout
 
@@ -147,6 +154,18 @@ day combo / weekday combo), showing whichever matches the kind. GTK 4
 returning a normalised cadence dict, and both feed off the option tables in
 `ui_prefs.py`, so adding a cadence unit is a one-place change.
 
+## Date input: pickers
+
+Neither dialog takes a typed date any more. GTK 3 (`gtk3_datepicker.py`) is a
+read-only `Gtk.Entry` plus a button that pops a `Gtk.Popover` holding a
+`Gtk.Calendar`; GTK 4 (`gtk4_datepicker.py`) is a `Gtk.MenuButton` whose popover
+holds a `Gtk.Calendar`, with a label showing the chosen date. Both expose the
+same tiny API — `get_date()` / `set_date()` returning a `datetime.date` (or
+`None` when empty is allowed) — so the dialogs treat them interchangeably. In
+GTK 4 the picker is embedded in an `Adw.ActionRow` as a suffix widget to fit the
+preferences-group look; the `Gtk.Calendar` date API differs between toolkits
+(GTK 4 uses `GLib.DateTime`), which the widgets hide.
+
 ## Dialogs & the death of run()
 
 GTK 3 dialogs subclass `Gtk.Dialog` and use the synchronous
@@ -158,17 +177,45 @@ therefore pass a closure that performs the mutation instead of reading a return
 value. This is the single most invasive difference when porting flow code.
 
 The record-run dialog in both toolkits recomputes and shows the next-due date
-live as you edit the date, and adds the "recorded early, so the schedule
+live as the picked date changes, and adds the "recorded early, so the schedule
 rebases" hint when the run date precedes the current due date — the same
 `cadence.next_due` call underneath.
+
+## Calendar view & ICS export
+
+Both front-ends open a separate calendar window (`gtk3_calendar.py` /
+`gtk4_calendar.py`) that reads occurrences from the shared `project.py` and
+never mutates the workspace. Structure mirrors each toolkit's idiom: GTK 3 is a
+`Gtk.Window` with a `Gtk.Toolbar` for month navigation and a `Gtk.TreeView`
+occurrence list beside a `Gtk.Calendar`; GTK 4 is an `Adw.Window` with the
+month-step buttons in an `Adw.HeaderBar` and a `Gtk.ListView` (factory rows)
+beside the calendar. Both mark occurrence days with `Gtk.Calendar.mark_day`,
+group with `occurrences_by_day`, and step months via `add_month`. ICS export is
+identical underneath (`ics.write_calendar`) behind the toolkit-specific save
+dialog — `Gtk.FileChooserDialog` with `run()` in GTK 3, the async
+`Gtk.FileDialog.save` in GTK 4.
+
+## Keyboard shortcuts
+
+The accelerators themselves live where each toolkit expects them (per-item
+`add_accelerator` on the GTK 3 `AccelGroup`; the `ACCELS` dict bound to `win.*`
+actions in GTK 4), but the human-readable list is one shared table,
+`ui_prefs.SHORTCUTS`. GTK 3 shows it in a `Gtk.Dialog` grid
+(`gtk3_shortcuts.py`); GTK 4 in an `Adw.Window` grid (`gtk4_shortcuts.py`).
+Because both render the same table, the two interfaces advertise identical
+shortcuts.
 
 ## Preferences
 
 GTK 3 (`gtk3_preferences.py`) is a `Gtk.Dialog` with a grid: a
-`Gtk.ComboBoxText` backend switch labelled "Interface (needs restart)" and a
-`Gtk.SpinButton` for the "due soon" horizon. GTK 4 (`gtk4_preferences.py`) is an
-`Adw.PreferencesWindow` with an `Adw.ComboRow` (subtitle "Takes effect on next
-launch") and an `Adw.SpinRow`. Both write straight to `Config` on change.
+`Gtk.ComboBoxText` backend switch labelled "Interface (needs restart)", a pair
+of `Gtk.RadioButton`s for toolbar label placement (beside vs below the icon),
+and a `Gtk.SpinButton` for the "due soon" horizon. GTK 4
+(`gtk4_preferences.py`) is an `Adw.PreferencesWindow` with an `Adw.ComboRow`
+(subtitle "Takes effect on next launch") and an `Adw.SpinRow`; the toolbar-style
+option is GTK 3-only, since the GTK 4 header bar has no equivalent toolbar. Both
+write straight to `Config` on change, and closing the GTK 3 dialog re-applies
+the toolbar style live via `_apply_toolbar_style()`.
 
 ## Destructive confirmation & About
 
@@ -190,7 +237,9 @@ in-dialog checkbox. About is a `Gtk.AboutDialog` in GTK 3 and an
 | Editable combo | `Gtk.ComboBoxText` | `Adw.ComboRow` over a `Gtk.StringList` |
 | Number entry | `Gtk.SpinButton` | `Adw.SpinRow` |
 | Text field w/ label | grid label + `Gtk.Entry` | `Adw.EntryRow` |
+| Date input | read-only `Gtk.Entry` + `Gtk.Popover`/`Gtk.Calendar` | `Gtk.MenuButton` + `Gtk.Popover`/`Gtk.Calendar` |
+| Month calendar | `Gtk.Calendar` + `mark_day` | `Gtk.Calendar` + `mark_day` (dates via `GLib.DateTime`) |
 | Modal input | `Gtk.Dialog` + `run()` | `Adw.Window` + `on_done` callback |
 | Confirm | `Gtk.MessageDialog` | `Adw.MessageDialog` w/ named responses |
-| File picker | `Gtk.FileChooserDialog` (`run()`) | `Gtk.FileDialog` (async `select_folder`) |
+| File picker | `Gtk.FileChooserDialog` (`run()`) | `Gtk.FileDialog` (async `select_folder`/`save`) |
 | Menu | `Gtk.Menu`/`Gtk.MenuItem` | `Gio.Menu` + `Gio.SimpleAction` |

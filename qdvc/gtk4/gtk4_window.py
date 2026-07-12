@@ -15,12 +15,16 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 
 from .. import APP_NAME, ICON_NAME, __version__
+from .. import ics
 from ..platform_utils import open_with_text_editor, reveal_in_file_manager
+from ..project import project_all
 from ..ui_prefs import STATUS_LABELS, format_due, sort_tasks_by_due
 from ..workspace import Workspace
+from .gtk4_calendar import CalendarWindow
 from .gtk4_dialogs import RecordRunDialog, TaskDialog
 from .gtk4_md_highlight import MarkdownHighlighter
 from .gtk4_preferences import PreferencesWindow
+from .gtk4_shortcuts import ShortcutsWindow
 
 F_ALL = "all"
 F_OVERDUE = "overdue"
@@ -74,8 +78,14 @@ class LogbookWindow(Adw.ApplicationWindow):
             "open-workspace": self._act_open,
             "add-task": lambda *_: self._on_add_task(),
             "record-run": lambda *_: self._on_record_run(),
+            "edit-task": lambda *_: self._on_edit_task(),
+            "delete-task": lambda *_: self._on_delete_task(),
+            "calendar": lambda *_: self._on_calendar(),
+            "export-ics": lambda *_: self._on_export_ics(),
             "reload": lambda *_: self._reload(),
+            "refresh-view": lambda *_: self._refresh_tasks(),
             "preferences": lambda *_: self._on_prefs(),
+            "shortcuts": lambda *_: self._on_shortcuts(),
             "reveal": lambda *_: self._on_reveal(),
             "about": lambda *_: self._on_about(),
             "quit": lambda *_: self.app.quit(),
@@ -125,11 +135,23 @@ class LogbookWindow(Adw.ApplicationWindow):
         self.add_btn.set_sensitive(False)
         c_header.pack_start(self.add_btn)
 
+        self.calendar_btn = Gtk.Button(icon_name="x-office-calendar-symbolic")
+        self.calendar_btn.set_tooltip_text("Open the calendar view")
+        self.calendar_btn.set_action_name("win.calendar")
+        self.calendar_btn.set_sensitive(False)
+        c_header.pack_start(self.calendar_btn)
+
         menu = Gio.Menu()
-        menu.append("Reload workspace", "win.reload")
-        menu.append("Reveal workspace", "win.reveal")
-        menu.append("Preferences", "win.preferences")
-        menu.append("About", "win.about")
+        ws_section = Gio.Menu()
+        ws_section.append("Reload workspace", "win.reload")
+        ws_section.append("Reveal workspace", "win.reveal")
+        ws_section.append("Export schedule to ICS", "win.export-ics")
+        menu.append_section(None, ws_section)
+        app_section = Gio.Menu()
+        app_section.append("Preferences", "win.preferences")
+        app_section.append("Keyboard shortcuts", "win.shortcuts")
+        app_section.append("About", "win.about")
+        menu.append_section(None, app_section)
         menu_btn = Gtk.MenuButton(icon_name="open-menu-symbolic",
                                   menu_model=menu)
         c_header.pack_end(menu_btn)
@@ -285,6 +307,7 @@ class LogbookWindow(Adw.ApplicationWindow):
         self.config.push_recent(str(path))
         self.config.save()
         self.add_btn.set_sensitive(True)
+        self.calendar_btn.set_sensitive(True)
         self.banner.set_revealed(False)
         self.set_title(f"{APP_NAME} — {path}")
         self._populate_filters()
@@ -581,6 +604,41 @@ class LogbookWindow(Adw.ApplicationWindow):
     def _on_prefs(self):
         PreferencesWindow(self, self.config,
                           on_changed=self._refresh_tasks).present()
+
+    def _on_calendar(self):
+        if self.workspace:
+            CalendarWindow(self, self.workspace, self.config).present()
+
+    def _on_export_ics(self):
+        if not self.workspace:
+            return
+        dlg = Gtk.FileDialog()
+        dlg.set_title("Export Schedule to ICS")
+        dlg.set_initial_name(f"{self.workspace.root.name}-schedule.ics")
+        dlg.save(self, None, self._on_export_ics_done)
+
+    def _on_export_ics_done(self, dlg, result):
+        try:
+            gfile = dlg.save_finish(result)
+        except GLib.Error:
+            return
+        if not gfile:
+            return
+        path = gfile.get_path()
+        if not path.lower().endswith(".ics"):
+            path += ".ics"
+        today = date.today()
+        start = today.replace(day=1)
+        end = today.replace(year=today.year + 1)
+        occ = project_all(self.workspace.all_tasks(), start, end)
+        try:
+            ics.write_calendar(path, occ,
+                               calendar_name=self.workspace.root.name)
+        except OSError:
+            pass
+
+    def _on_shortcuts(self):
+        ShortcutsWindow(self).present()
 
     def _on_about(self):
         about = Adw.AboutWindow(

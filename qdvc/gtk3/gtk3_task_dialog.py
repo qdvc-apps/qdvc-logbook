@@ -9,6 +9,7 @@ from gi.repository import Gtk  # noqa: E402
 
 from ..models import Task
 from .gtk3_cadence_picker import CadencePicker
+from .gtk3_datepicker import DatePicker
 
 
 class TaskDialog(Gtk.Dialog):
@@ -61,11 +62,9 @@ class TaskDialog(Gtk.Dialog):
         # Start date (only meaningful before the first run)
         grid.attach(right("Start date:"), 0, 3, 1, 1)
         start_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.start_entry = Gtk.Entry()
-        self.start_entry.set_placeholder_text("YYYY-MM-DD (optional)")
         sd = (task.start_date if task else None) or date.today()
-        self.start_entry.set_text(sd.isoformat())
-        start_box.pack_start(self.start_entry, True, True, 0)
+        self.start_picker = DatePicker(sd, allow_empty=True)
+        start_box.pack_start(self.start_picker, False, False, 0)
         hint = Gtk.Label(label="anchor before first run")
         hint.get_style_context().add_class("dim-label")
         start_box.pack_start(hint, False, False, 0)
@@ -82,13 +81,7 @@ class TaskDialog(Gtk.Dialog):
         self.show_all()
 
     def _parse_start(self):
-        raw = self.start_entry.get_text().strip()
-        if not raw:
-            return None
-        try:
-            return date.fromisoformat(raw)
-        except ValueError:
-            return None
+        return self.start_picker.get_date()
 
     def run_and_collect(self):
         """Run the dialog. Return a dict of fields on OK, else None."""

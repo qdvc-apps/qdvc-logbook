@@ -53,6 +53,33 @@ STATUS_HINTS = {
 
 STATUS_ORDER = {"overdue": 0, "due": 1, "soon": 2, "ok": 3, "none": 4}
 
+# Toolbar button text placement (stored in config as one of these strings).
+TOOLBAR_TEXT_BESIDE = "beside"   # icon with the label to its right (BOTH_HORIZ)
+TOOLBAR_TEXT_BELOW = "below"     # icon with the label underneath (BOTH)
+TOOLBAR_STYLES = (TOOLBAR_TEXT_BESIDE, TOOLBAR_TEXT_BELOW)
+
+# Canonical keyboard shortcuts, shared so the GTK3 menus and the GTK4 shortcuts
+# window stay consistent. Each entry is (accelerator-string, description). The
+# accelerator strings use the display form; each front-end binds the matching
+# key/modifier for its toolkit.
+SHORTCUTS = [
+    ("Ctrl+O", "Open workspace"),
+    ("Ctrl+R", "Reload workspace from disk"),
+    ("Ctrl+N", "Add task"),
+    ("Ctrl+Enter", "Record run of the selected task"),
+    ("F2", "Edit the selected task"),
+    ("Delete", "Delete the selected task"),
+    ("Ctrl+K", "Open the calendar view"),
+    ("Ctrl+E", "Export schedule to ICS"),
+    ("F5", "Refresh the view"),
+    ("F9", "Show or hide the filters pane"),
+    ("F10", "Show or hide the detail pane"),
+    ("Ctrl+comma", "Preferences"),
+    ("Ctrl+?", "Keyboard shortcuts"),
+    ("Ctrl+Q", "Quit"),
+]
+
+
 
 def format_due(due: date | None, today: date | None = None) -> str:
     """Human-friendly due-date string, e.g. 'in 3 days (2026-07-15)'."""

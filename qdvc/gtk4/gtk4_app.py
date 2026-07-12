@@ -25,8 +25,14 @@ ACCELS = {
     "win.open-workspace": ["<Primary>o"],
     "win.add-task": ["<Primary>n"],
     "win.record-run": ["<Primary>Return"],
+    "win.edit-task": ["F2"],
+    "win.delete-task": ["Delete"],
+    "win.calendar": ["<Primary>k"],
+    "win.export-ics": ["<Primary>e"],
     "win.reload": ["<Primary>r"],
+    "win.refresh-view": ["F5"],
     "win.preferences": ["<Primary>comma"],
+    "win.shortcuts": ["<Primary>question"],
     "win.quit": ["<Primary>q"],
 }
 

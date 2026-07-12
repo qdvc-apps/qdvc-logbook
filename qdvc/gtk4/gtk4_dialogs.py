@@ -16,6 +16,7 @@ from gi.repository import Adw, Gtk  # noqa: E402
 from .. import cadence
 from ..models import Task
 from .gtk4_cadence_picker import CadencePicker
+from .gtk4_datepicker import DatePicker
 from .gtk4_md_highlight import MarkdownHighlighter
 
 
@@ -57,9 +58,12 @@ class TaskDialog(Adw.Window):
             self.desc_row.set_text(task.notes)
         group.add(self.desc_row)
 
-        self.start_row = Adw.EntryRow(title="Start date (YYYY-MM-DD)")
+        self.start_row = Adw.ActionRow(title="Start date",
+                                       subtitle="anchor before first run")
         sd = (task.start_date if task else None) or date.today()
-        self.start_row.set_text(sd.isoformat())
+        self.start_picker = DatePicker(sd, allow_empty=True)
+        self.start_picker.set_valign(Gtk.Align.CENTER)
+        self.start_row.add_suffix(self.start_picker)
         group.add(self.start_row)
 
         page.add(group)
@@ -70,13 +74,7 @@ class TaskDialog(Adw.Window):
         self.set_content(toolbar)
 
     def _parse_start(self):
-        raw = self.start_row.get_text().strip()
-        if not raw:
-            return None
-        try:
-            return date.fromisoformat(raw)
-        except ValueError:
-            return None
+        return self.start_picker.get_date()
 
     def _on_save(self, _btn):
         title = self.title_row.get_text().strip()
@@ -123,9 +121,12 @@ class RecordRunDialog(Adw.Window):
         box.set_margin_end(12)
 
         group = Adw.PreferencesGroup()
-        self.date_row = Adw.EntryRow(title="Run date (YYYY-MM-DD)")
-        self.date_row.set_text(date.today().isoformat())
-        self.date_row.connect("changed", lambda *_: self._update_hint())
+        self.date_row = Adw.ActionRow(title="Run date")
+        self.date_picker = DatePicker(date.today())
+        self.date_picker.set_valign(Gtk.Align.CENTER)
+        self.date_picker.calendar.connect("day-selected",
+                                          lambda *_: self._update_hint())
+        self.date_row.add_suffix(self.date_picker)
         group.add(self.date_row)
         self.summary_row = Adw.EntryRow(title="Summary (optional)")
         group.add(self.summary_row)
@@ -151,10 +152,7 @@ class RecordRunDialog(Adw.Window):
         self._update_hint()
 
     def _parse_date(self):
-        try:
-            return date.fromisoformat(self.date_row.get_text().strip())
-        except ValueError:
-            return None
+        return self.date_picker.get_date()
 
     def _update_hint(self):
         run = self._parse_date()

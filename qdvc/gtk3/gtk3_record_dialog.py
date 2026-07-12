@@ -14,6 +14,7 @@ from gi.repository import Gtk  # noqa: E402
 
 from .. import cadence
 from ..models import Task
+from .gtk3_datepicker import DatePicker
 from .gtk3_md_highlight import MarkdownHighlighter
 
 
@@ -33,11 +34,9 @@ class RecordRunDialog(Gtk.Dialog):
 
         top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         top.pack_start(Gtk.Label(label="Run date:"), False, False, 0)
-        self.date_entry = Gtk.Entry()
-        self.date_entry.set_text(date.today().isoformat())
-        self.date_entry.set_width_chars(12)
-        self.date_entry.connect("changed", self._update_hint)
-        top.pack_start(self.date_entry, False, False, 0)
+        self.date_picker = DatePicker(date.today())
+        self.date_picker.entry.connect("changed", self._update_hint)
+        top.pack_start(self.date_picker, False, False, 0)
         top.pack_start(Gtk.Label(label="Summary:"), False, False, 0)
         self.summary_entry = Gtk.Entry()
         self.summary_entry.set_placeholder_text("optional one-liner")
@@ -68,10 +67,7 @@ class RecordRunDialog(Gtk.Dialog):
         self.show_all()
 
     def _parse_date(self):
-        try:
-            return date.fromisoformat(self.date_entry.get_text().strip())
-        except ValueError:
-            return None
+        return self.date_picker.get_date()
 
     def _update_hint(self, *_a):
         run = self._parse_date()

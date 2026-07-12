@@ -35,6 +35,7 @@ DEFAULTS = {
     "window": {"width": 1000, "height": 680},
     "ui_backend": "gtk3",        # "gtk3" (default) or "gtk4"
     "upcoming_horizon_days": 14,  # how far ahead the "Upcoming" filter looks
+    "toolbar_style": "beside",   # "beside" (icon+label) or "below"
 }
 
 # Valid UI backends the launcher can dispatch to.
@@ -108,6 +109,18 @@ class Config:
             self._data["upcoming_horizon_days"] = max(1, int(value))
         except (TypeError, ValueError):
             self._data["upcoming_horizon_days"] = 14
+
+    @property
+    def toolbar_style(self) -> str:
+        """Toolbar text placement, normalised to 'beside' or 'below'."""
+        value = str(self._data.get("toolbar_style", "beside") or "beside").lower()
+        return value if value in ("beside", "below") else "beside"
+
+    @toolbar_style.setter
+    def toolbar_style(self, value):
+        value = str(value or "").lower()
+        self._data["toolbar_style"] = value if value in ("beside", "below") \
+            else "beside"
 
     @property
     def ui_backend(self) -> str:
