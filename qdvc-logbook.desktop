@@ -2,7 +2,7 @@
 Type=Application
 Name=QDVC Logbook
 Comment=A digital logbook for equipment maintenance and recurring tasks
-Exec=python3 /home/bw/00blair/gitrepos-qdvc-apps/qdvc-logbook/qdvc_logbook.py %f
+Exec=python3 /path/to/qdvc-logbook/qdvc_logbook.py %f
 Icon=appointment-soon
 Terminal=false
 Categories=Utility;Office;

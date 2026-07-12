@@ -4,7 +4,8 @@ A desktop app for keeping a **digital logbook of equipment maintenance and
 other recurring tasks** — greasing a pump every two weeks, changing a filter on
 the first of the month, backing up on Mondays — and recording each time you do
 them, with free-form notes in Markdown. Built with Python 3 and GTK, with a
-choice of two interfaces: a classic **GTK 3** UI (the default) and a modern
+choice of two interfaces: a classic **GTK 3** UI (the default) with the
+traditional title bar, menubar, toolbar, and status bar, and a modern
 **GTK 4 / libadwaita** UI.
 
 Your logbook lives as plain files on disk: a single `tasks.csv` describing the

@@ -1,14 +1,19 @@
-"""QDVC Logbook — GTK3 main window.
+"""QDVC Logbook — GTK3 main window (classic GNOME 2-era chrome).
 
-A three-pane layout mirroring the sibling QDVC apps:
+This window deliberately uses the traditional desktop layout the sibling QDVC
+apps share: a server-side title bar (no client-side header bar), a **menubar**,
+a **toolbar** of labelled icon buttons, the main three-pane work area, and a
+**statusbar** at the foot. Keyboard accelerators are bound through a
+``Gtk.AccelGroup`` so they show next to their menu items.
 
-  * left  — filter list (All / Overdue / Due soon / by category / Inactive),
-             each showing a count;
+The three panes are:
+
+  * left  — a filter list (All / Overdue-or-due / Due soon / Inactive, plus one
+             row per category), each with a count;
   * middle — the task table (title, cadence, last run, next due, status),
              sorted by urgency;
-  * right — detail for the selected task: its cadence and description, a
-             "Record run" button, its run history, and the selected entry's
-             Markdown notes ("My notes").
+  * right — detail for the selected task: its cadence and description, its run
+             history, and the selected entry's Markdown notes ("My notes").
 """
 
 from datetime import date
@@ -20,7 +25,7 @@ from gi.repository import Gtk, Gdk, Pango  # noqa: E402
 
 from .. import APP_NAME, ICON_NAME, __version__
 from ..platform_utils import open_with_text_editor, reveal_in_file_manager
-from ..ui_prefs import (STATUS_LABELS, format_due, sort_tasks_by_due)
+from ..ui_prefs import STATUS_LABELS, format_due, sort_tasks_by_due
 from ..workspace import Workspace
 from .gtk3_md_highlight import MarkdownHighlighter
 from .gtk3_preferences import PreferencesDialog
@@ -43,6 +48,27 @@ STATUS_COLORS = {
 }
 
 
+def _menu_item(label, icon_name=None):
+    """An image menu item built without the deprecated ImageMenuItem.
+
+    Uses a Box with a Gtk.Image + label inside a plain MenuItem, matching the
+    classic look while staying off deprecated widgets.
+    """
+    item = Gtk.MenuItem()
+    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    if icon_name:
+        img = Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.MENU)
+    else:
+        img = Gtk.Image()
+        img.set_size_request(16, 16)
+    box.pack_start(img, False, False, 0)
+    lbl = Gtk.Label(label=label, xalign=0)
+    box.pack_start(lbl, True, True, 0)
+    item.add(box)
+    item._label = lbl
+    return item
+
+
 class MainWindow(Gtk.ApplicationWindow):
     def __init__(self, app, config):
         super().__init__(application=app, title=APP_NAME)
@@ -54,77 +80,263 @@ class MainWindow(Gtk.ApplicationWindow):
         self.selected_entry = None
         self._suppress_notes_save = False
 
+        # Window frame icon (themed name), classic centred placement, and a
+        # plain title bar — no Gtk.HeaderBar.
+        try:
+            self.set_icon_name(ICON_NAME)
+        except Exception:  # noqa: BLE001
+            pass
         w = config.window
         self.set_default_size(w.get("width", 1000), w.get("height", 680))
-        self.set_icon_name(ICON_NAME)
-        self.connect("delete-event", self._on_delete)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.connect("delete-event", self._on_close)
 
-        self._build_headerbar()
-        self._build_body()
+        self.accel_group = Gtk.AccelGroup()
+        self.add_accel_group(self.accel_group)
 
-    # --- chrome ----------------------------------------------------------
-    def _build_headerbar(self):
-        hb = Gtk.HeaderBar()
-        hb.set_show_close_button(True)
-        hb.set_title(APP_NAME)
-        self.set_titlebar(hb)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.add(root)
 
-        open_btn = Gtk.Button.new_from_icon_name(
-            "folder-open-symbolic", Gtk.IconSize.BUTTON)
-        open_btn.set_tooltip_text("Open or create a workspace folder")
-        open_btn.connect("clicked", self._on_open_clicked)
-        hb.pack_start(open_btn)
+        root.pack_start(self._build_menubar(), False, False, 0)
+        root.pack_start(self._build_toolbar(), False, False, 0)
+        root.pack_start(self._build_body(), True, True, 0)
 
-        self.add_task_btn = Gtk.Button.new_from_icon_name(
-            "list-add-symbolic", Gtk.IconSize.BUTTON)
-        self.add_task_btn.set_tooltip_text("Add a task")
-        self.add_task_btn.set_sensitive(False)
-        self.add_task_btn.connect("clicked", self._on_add_task)
-        hb.pack_start(self.add_task_btn)
+        self.statusbar = Gtk.Statusbar()
+        self._sb_ctx = self.statusbar.get_context_id("main")
+        root.pack_start(self.statusbar, False, False, 0)
 
-        menu_btn = Gtk.MenuButton()
-        menu_btn.set_image(Gtk.Image.new_from_icon_name(
-            "open-menu-symbolic", Gtk.IconSize.BUTTON))
-        menu_btn.set_popup(self._build_menu())
-        hb.pack_end(menu_btn)
+        self._populate_filters()
+        self._update_actions_sensitivity()
+        self._update_title()
+        self._set_status("No workspace open. Use File \u2192 Open Workspace.")
+        # Show the empty-state prompt until a workspace is opened (the app
+        # calls open_last_workspace_if_any right after show_all, which hides it
+        # if a previous workspace is reopened).
+        self.info_bar.show()
 
-        self.subtitle_lbl = Gtk.Label()
-        self.subtitle_lbl.get_style_context().add_class("dim-label")
-        hb.pack_end(self.subtitle_lbl)
+    # ==================================================================
+    # Menubar
+    # ==================================================================
+    def _accel(self, item, key, mods):
+        item.add_accelerator("activate", self.accel_group, key, mods,
+                             Gtk.AccelFlags.VISIBLE)
 
-    def _build_menu(self):
+    def _build_menubar(self):
+        menubar = Gtk.MenuBar()
+        menubar.append(self._file_menu())
+        menubar.append(self._edit_menu())
+        menubar.append(self._task_menu())
+        menubar.append(self._view_menu())
+        menubar.append(self._help_menu())
+        return menubar
+
+    def _file_menu(self):
+        top = Gtk.MenuItem(label="File")
         menu = Gtk.Menu()
+        top.set_submenu(menu)
 
-        def item(label, cb):
-            mi = Gtk.MenuItem(label=label)
-            mi.connect("activate", cb)
-            menu.append(mi)
-            return mi
+        self.mi_open = _menu_item("Open Workspace\u2026", "document-open")
+        self.mi_open.connect("activate", self._on_open_workspace)
+        self._accel(self.mi_open, Gdk.KEY_o, Gdk.ModifierType.CONTROL_MASK)
+        menu.append(self.mi_open)
 
-        item("Reload workspace", lambda *_: self._reload())
-        item("Reveal workspace in file manager", self._on_reveal)
+        self.mi_close = _menu_item("Close Workspace", "window-close")
+        self.mi_close.connect("activate", self._on_close_workspace)
+        menu.append(self.mi_close)
+
         menu.append(Gtk.SeparatorMenuItem())
-        item("Preferences\u2026", self._on_prefs)
-        item("About", self._on_about)
-        menu.show_all()
-        return menu
 
+        self.recent_menu_item = Gtk.MenuItem(label="Recent Workspaces")
+        self.recent_submenu = Gtk.Menu()
+        self.recent_menu_item.set_submenu(self.recent_submenu)
+        menu.append(self.recent_menu_item)
+        self._rebuild_recent_menu()
+
+        menu.append(Gtk.SeparatorMenuItem())
+
+        self.mi_reload = _menu_item("Reload Workspace", "view-refresh")
+        self.mi_reload.connect("activate", lambda *_: self._reload())
+        self._accel(self.mi_reload, Gdk.KEY_r, Gdk.ModifierType.CONTROL_MASK)
+        menu.append(self.mi_reload)
+
+        self.mi_reveal = _menu_item("Reveal in File Manager", "folder-open")
+        self.mi_reveal.connect("activate", self._on_reveal)
+        menu.append(self.mi_reveal)
+
+        menu.append(Gtk.SeparatorMenuItem())
+
+        mi_quit = _menu_item("Quit", "application-exit")
+        mi_quit.connect("activate", lambda *_: self.close())
+        self._accel(mi_quit, Gdk.KEY_q, Gdk.ModifierType.CONTROL_MASK)
+        menu.append(mi_quit)
+        return top
+
+    def _edit_menu(self):
+        top = Gtk.MenuItem(label="Edit")
+        menu = Gtk.Menu()
+        top.set_submenu(menu)
+        mi_prefs = _menu_item("Preferences\u2026", "preferences-system")
+        mi_prefs.connect("activate", self._on_preferences)
+        self._accel(mi_prefs, Gdk.KEY_comma, Gdk.ModifierType.CONTROL_MASK)
+        menu.append(mi_prefs)
+        return top
+
+    def _task_menu(self):
+        top = Gtk.MenuItem(label="Task")
+        menu = Gtk.Menu()
+        top.set_submenu(menu)
+
+        self.mi_add = _menu_item("Add Task\u2026", "list-add")
+        self.mi_add.connect("activate", self._on_add_task)
+        self._accel(self.mi_add, Gdk.KEY_n, Gdk.ModifierType.CONTROL_MASK)
+        menu.append(self.mi_add)
+
+        self.mi_record = _menu_item("Record Run\u2026", "appointment-new")
+        self.mi_record.connect("activate", self._on_record_run)
+        self._accel(self.mi_record, Gdk.KEY_Return,
+                    Gdk.ModifierType.CONTROL_MASK)
+        menu.append(self.mi_record)
+
+        self.mi_edit = _menu_item("Edit Task\u2026", "document-edit")
+        self.mi_edit.connect("activate", self._on_edit_task)
+        self._accel(self.mi_edit, Gdk.KEY_F2, 0)
+        menu.append(self.mi_edit)
+
+        self.mi_toggle = _menu_item("Activate / Deactivate")
+        self.mi_toggle.connect("activate", self._on_toggle_active)
+        menu.append(self.mi_toggle)
+
+        menu.append(Gtk.SeparatorMenuItem())
+
+        self.mi_delete = _menu_item("Delete Task\u2026", "edit-delete")
+        self.mi_delete.connect("activate", self._on_delete_task)
+        menu.append(self.mi_delete)
+        return top
+
+    def _view_menu(self):
+        top = Gtk.MenuItem(label="View")
+        menu = Gtk.Menu()
+        top.set_submenu(menu)
+
+        self.mi_toggle_sidebar = Gtk.CheckMenuItem(label="Show Filters")
+        self.mi_toggle_sidebar.set_active(True)
+        self.mi_toggle_sidebar.connect("toggled", self._on_toggle_sidebar)
+        self._accel(self.mi_toggle_sidebar, Gdk.KEY_F9, 0)
+        menu.append(self.mi_toggle_sidebar)
+
+        self.mi_toggle_detail = Gtk.CheckMenuItem(label="Show Detail Pane")
+        self.mi_toggle_detail.set_active(True)
+        self.mi_toggle_detail.connect("toggled", self._on_toggle_detail)
+        self._accel(self.mi_toggle_detail, Gdk.KEY_F10, 0)
+        menu.append(self.mi_toggle_detail)
+
+        menu.append(Gtk.SeparatorMenuItem())
+
+        mi_refresh = _menu_item("Refresh View", "view-refresh")
+        mi_refresh.connect("activate", lambda *_: self._refresh_tasks())
+        self._accel(mi_refresh, Gdk.KEY_F5, 0)
+        menu.append(mi_refresh)
+        return top
+
+    def _help_menu(self):
+        top = Gtk.MenuItem(label="Help")
+        menu = Gtk.Menu()
+        top.set_submenu(menu)
+        mi_about = _menu_item("About", "help-about")
+        mi_about.connect("activate", self._on_about)
+        menu.append(mi_about)
+        return top
+
+    def _rebuild_recent_menu(self):
+        for child in self.recent_submenu.get_children():
+            self.recent_submenu.remove(child)
+        recents = self.config.recent_workspaces
+        if not recents:
+            empty = Gtk.MenuItem(label="(none)")
+            empty.set_sensitive(False)
+            self.recent_submenu.append(empty)
+        else:
+            for path in recents:
+                mi = Gtk.MenuItem(label=path)
+                mi.connect("activate", lambda _w, p=path: self.open_path(p))
+                self.recent_submenu.append(mi)
+        self.recent_submenu.show_all()
+
+    # ==================================================================
+    # Toolbar
+    # ==================================================================
+    def _build_toolbar(self):
+        tb = Gtk.Toolbar()
+        self.toolbar = tb
+
+        self.tb_open = Gtk.ToolButton.new(
+            Gtk.Image.new_from_icon_name("document-open",
+                                         Gtk.IconSize.LARGE_TOOLBAR),
+            "Open")
+        self.tb_open.set_tooltip_text("Open or create a workspace (Ctrl+O)")
+        self.tb_open.connect("clicked", self._on_open_workspace)
+        tb.insert(self.tb_open, -1)
+
+        tb.insert(Gtk.SeparatorToolItem(), -1)
+
+        self.tb_add = Gtk.ToolButton.new(
+            Gtk.Image.new_from_icon_name("list-add",
+                                         Gtk.IconSize.LARGE_TOOLBAR),
+            "Add Task")
+        self.tb_add.set_tooltip_text("Add a task (Ctrl+N)")
+        self.tb_add.connect("clicked", self._on_add_task)
+        tb.insert(self.tb_add, -1)
+
+        self.tb_record = Gtk.ToolButton.new(
+            Gtk.Image.new_from_icon_name("appointment-new",
+                                         Gtk.IconSize.LARGE_TOOLBAR),
+            "Record Run")
+        self.tb_record.set_tooltip_text("Record a run of the selected task "
+                                        "(Ctrl+Enter)")
+        self.tb_record.connect("clicked", self._on_record_run)
+        tb.insert(self.tb_record, -1)
+
+        self.tb_edit = Gtk.ToolButton.new(
+            Gtk.Image.new_from_icon_name("document-edit",
+                                         Gtk.IconSize.LARGE_TOOLBAR),
+            "Edit")
+        self.tb_edit.set_tooltip_text("Edit the selected task (F2)")
+        self.tb_edit.connect("clicked", self._on_edit_task)
+        tb.insert(self.tb_edit, -1)
+
+        tb.insert(Gtk.SeparatorToolItem(), -1)
+
+        self.tb_reload = Gtk.ToolButton.new(
+            Gtk.Image.new_from_icon_name("view-refresh",
+                                         Gtk.IconSize.LARGE_TOOLBAR),
+            "Reload")
+        self.tb_reload.set_tooltip_text("Reload the workspace from disk "
+                                        "(Ctrl+R)")
+        self.tb_reload.connect("clicked", lambda *_: self._reload())
+        tb.insert(self.tb_reload, -1)
+
+        tb.set_style(Gtk.ToolbarStyle.BOTH_HORIZ)
+        return tb
+
+    # ==================================================================
+    # Body: three-pane work area
+    # ==================================================================
     def _build_body(self):
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        self.add(outer)
-
         # Empty-state / workspace prompt
+        self.body_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+
         self.info_bar = Gtk.InfoBar()
         self.info_bar.set_message_type(Gtk.MessageType.INFO)
         self.info_label = Gtk.Label(
-            label="No workspace open. Use the folder button to choose one.")
+            label="No workspace open. Use File \u2192 Open Workspace to "
+                  "choose a folder.")
         self.info_bar.get_content_area().pack_start(
             self.info_label, False, False, 0)
         self.info_bar.set_no_show_all(True)
-        outer.pack_start(self.info_bar, False, False, 0)
+        self.body_box.pack_start(self.info_bar, False, False, 0)
 
-        paned_outer = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
-        outer.pack_start(paned_outer, True, True, 0)
+        self.paned_outer = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        self.body_box.pack_start(self.paned_outer, True, True, 0)
 
         # --- pane 1: filters ---
         self.filter_store = Gtk.ListStore(str, str)  # filter_id, label
@@ -134,20 +346,21 @@ class MainWindow(Gtk.ApplicationWindow):
         self.filter_view.append_column(col)
         self.filter_view.get_selection().connect(
             "changed", self._on_filter_selected)
-        f_scroll = Gtk.ScrolledWindow()
-        f_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        f_scroll.set_min_content_width(190)
-        f_scroll.add(self.filter_view)
-        paned_outer.pack1(f_scroll, False, False)
+        self.filter_scroll = Gtk.ScrolledWindow()
+        self.filter_scroll.set_policy(Gtk.PolicyType.NEVER,
+                                      Gtk.PolicyType.AUTOMATIC)
+        self.filter_scroll.set_shadow_type(Gtk.ShadowType.IN)
+        self.filter_scroll.set_min_content_width(190)
+        self.filter_scroll.add(self.filter_view)
+        self.paned_outer.pack1(self.filter_scroll, False, False)
 
-        paned_inner = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
-        paned_outer.pack2(paned_inner, True, False)
+        self.paned_inner = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        self.paned_outer.pack2(self.paned_inner, True, False)
 
         # --- pane 2: task table ---
         # columns: task_id, title, cadence, last_run, next_due, status, color
         self.task_store = Gtk.ListStore(str, str, str, str, str, str, str)
         self.task_view = Gtk.TreeView(model=self.task_store)
-        self.task_view.set_rubber_banding(False)
 
         def add_col(title, index, expand=False, color_col=6):
             r = Gtk.CellRendererText()
@@ -170,14 +383,16 @@ class MainWindow(Gtk.ApplicationWindow):
 
         t_scroll = Gtk.ScrolledWindow()
         t_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        t_scroll.set_shadow_type(Gtk.ShadowType.IN)
         t_scroll.add(self.task_view)
         t_scroll.set_min_content_width(420)
-        paned_inner.pack1(t_scroll, True, False)
+        self.paned_inner.pack1(t_scroll, True, False)
 
         # --- pane 3: detail ---
-        paned_inner.pack2(self._build_detail_pane(), False, False)
+        self.detail_pane = self._build_detail_pane()
+        self.paned_inner.pack2(self.detail_pane, False, False)
 
-        self._populate_filters()
+        return self.body_box
 
     def _build_detail_pane(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -197,19 +412,6 @@ class MainWindow(Gtk.ApplicationWindow):
         self.detail_meta.set_halign(Gtk.Align.START)
         self.detail_meta.set_line_wrap(True)
         box.pack_start(self.detail_meta, False, False, 0)
-
-        # action buttons
-        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.record_btn = Gtk.Button(label="Record run\u2026")
-        self.record_btn.connect("clicked", self._on_record_run)
-        self.edit_btn = Gtk.Button(label="Edit")
-        self.edit_btn.connect("clicked", self._on_edit_task)
-        self.toggle_btn = Gtk.Button(label="Deactivate")
-        self.toggle_btn.connect("clicked", self._on_toggle_active)
-        actions.pack_start(self.record_btn, False, False, 0)
-        actions.pack_start(self.edit_btn, False, False, 0)
-        actions.pack_start(self.toggle_btn, False, False, 0)
-        box.pack_start(actions, False, False, 0)
 
         box.pack_start(Gtk.Separator(), False, False, 0)
 
@@ -231,6 +433,7 @@ class MainWindow(Gtk.ApplicationWindow):
             "changed", self._on_entry_selected)
         h_scroll = Gtk.ScrolledWindow()
         h_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        h_scroll.set_shadow_type(Gtk.ShadowType.IN)
         h_scroll.set_min_content_height(120)
         h_scroll.add(self.history_view)
         box.pack_start(h_scroll, False, False, 0)
@@ -265,10 +468,11 @@ class MainWindow(Gtk.ApplicationWindow):
         note_actions.pack_start(self.open_ext_btn, False, False, 0)
         box.pack_start(note_actions, False, False, 0)
 
-        self._set_detail_enabled(False)
         return box
 
-    # --- workspace lifecycle --------------------------------------------
+    # ==================================================================
+    # Workspace lifecycle
+    # ==================================================================
     def open_last_workspace_if_any(self):
         last = self.config.last_workspace
         if last and Workspace.looks_like_workspace(last):
@@ -282,21 +486,25 @@ class MainWindow(Gtk.ApplicationWindow):
         self.config.last_workspace = str(path)
         self.config.push_recent(str(path))
         self.config.save()
-        self.add_task_btn.set_sensitive(True)
+        self._rebuild_recent_menu()
         self.info_bar.hide()
-        self.subtitle_lbl.set_text(str(path))
         self._populate_filters()
         self._refresh_tasks()
+        self._update_actions_sensitivity()
+        self._update_title()
+        self._set_status(
+            f"Opened {path} \u2014 {len(ws.all_tasks())} task(s).")
 
     def _reload(self):
         if self.workspace:
             self.workspace.load()
             self._populate_filters()
             self._refresh_tasks()
+            self._set_status("Workspace reloaded from disk.")
 
-    def _on_open_clicked(self, _btn):
+    def _on_open_workspace(self, _w):
         dlg = Gtk.FileChooserDialog(
-            title="Choose a workspace folder", transient_for=self,
+            title="Open Workspace Folder", parent=self,
             action=Gtk.FileChooserAction.SELECT_FOLDER)
         dlg.add_buttons("_Cancel", Gtk.ResponseType.CANCEL,
                         "_Open", Gtk.ResponseType.OK)
@@ -304,11 +512,26 @@ class MainWindow(Gtk.ApplicationWindow):
             self.open_path(dlg.get_filename())
         dlg.destroy()
 
-    def _on_reveal(self, _mi):
+    def _on_close_workspace(self, _w):
+        self.workspace = None
+        self.selected_task = None
+        self.selected_entry = None
+        self.task_store.clear()
+        self.history_store.clear()
+        self._populate_filters()
+        self._clear_detail()
+        self.info_bar.show()
+        self._update_actions_sensitivity()
+        self._update_title()
+        self._set_status("Workspace closed.")
+
+    def _on_reveal(self, _w):
         if self.workspace:
             reveal_in_file_manager(str(self.workspace.root))
 
-    # --- filters ---------------------------------------------------------
+    # ==================================================================
+    # Filters (left pane)
+    # ==================================================================
     def _populate_filters(self):
         prev = self.current_filter
         self.filter_store.clear()
@@ -317,8 +540,8 @@ class MainWindow(Gtk.ApplicationWindow):
         soon = self.config.upcoming_horizon_days
 
         n_all = len(tasks)
-        n_over = sum(1 for t in tasks if t.status(today, soon) == "overdue"
-                     or t.status(today, soon) == "due")
+        n_over = sum(1 for t in tasks
+                     if t.status(today, soon) in ("overdue", "due"))
         n_soon = sum(1 for t in tasks if t.status(today, soon) == "soon")
         n_inact = sum(1 for t in tasks if not t.active)
 
@@ -331,7 +554,6 @@ class MainWindow(Gtk.ApplicationWindow):
                 n = sum(1 for t in tasks if t.category == cat)
                 self.filter_store.append([F_CAT + cat, f"  {cat} ({n})"])
 
-        # reselect previous filter
         self._select_filter(prev)
 
     def _select_filter(self, filter_id):
@@ -350,7 +572,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.current_filter = model.get_value(it, 0)
         self._refresh_tasks()
 
-    # --- task table ------------------------------------------------------
+    # ==================================================================
+    # Task table (middle pane)
+    # ==================================================================
     def _visible_tasks(self):
         if not self.workspace:
             return []
@@ -384,7 +608,6 @@ class MainWindow(Gtk.ApplicationWindow):
                 format_due(due, today), STATUS_LABELS.get(st, st),
                 STATUS_COLORS.get(st, "#000000"),
             ])
-        # restore selection
         if keep_id:
             for i, row in enumerate(self.task_store):
                 if row[0] == keep_id:
@@ -400,9 +623,11 @@ class MainWindow(Gtk.ApplicationWindow):
         model, it = selection.get_selected()
         if it is None:
             self._clear_detail()
+            self._update_actions_sensitivity()
             return
         self.selected_task = self._task_by_id(model.get_value(it, 0))
         self._show_detail(self.selected_task)
+        self._update_actions_sensitivity()
 
     def _on_task_activated(self, _view, _path, _col):
         if self.selected_task:
@@ -429,11 +654,9 @@ class MainWindow(Gtk.ApplicationWindow):
         menu.show_all()
         menu.popup_at_pointer(event)
 
-    # --- detail pane -----------------------------------------------------
-    def _set_detail_enabled(self, enabled):
-        for w in (self.record_btn, self.edit_btn, self.toggle_btn):
-            w.set_sensitive(enabled)
-
+    # ==================================================================
+    # Detail pane (right)
+    # ==================================================================
     def _clear_detail(self):
         self.selected_task = None
         self.selected_entry = None
@@ -441,7 +664,6 @@ class MainWindow(Gtk.ApplicationWindow):
         self.detail_meta.set_text("Select a task to see its details.")
         self.history_store.clear()
         self._load_notes(None)
-        self._set_detail_enabled(False)
 
     def _show_detail(self, task):
         if task is None:
@@ -465,11 +687,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if not task.active:
             lines.append("\n(inactive)")
         self.detail_meta.set_text("\n".join(lines))
-        self.toggle_btn.set_label("Activate" if not task.active
-                                  else "Deactivate")
-        self._set_detail_enabled(True)
 
-        # history (most recent first)
         self.history_store.clear()
         for e in sorted(task.entries, key=lambda e: e.sort_key(),
                         reverse=True):
@@ -516,13 +734,16 @@ class MainWindow(Gtk.ApplicationWindow):
         body = buf.get_text(start, end, True)
         self.workspace.save_entry_notes(self.selected_entry, body)
         self.save_notes_btn.set_sensitive(False)
+        self._set_status("Notes saved.")
 
     def _on_open_entry_external(self, _btn):
         if self.selected_entry:
             open_with_text_editor(self.selected_entry.md_path)
 
-    # --- task actions ----------------------------------------------------
-    def _on_add_task(self, _btn):
+    # ==================================================================
+    # Task actions
+    # ==================================================================
+    def _on_add_task(self, _w):
         if not self.workspace:
             return
         dlg = TaskDialog(self, categories=self.workspace.categories())
@@ -533,6 +754,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.selected_task = task
             self._populate_filters()
             self._refresh_tasks()
+            self._set_status(f"Added task \u201c{task.title}\u201d.")
 
     def _on_edit_task(self, _w):
         if not self.selected_task:
@@ -552,6 +774,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self._populate_filters()
             self._refresh_tasks()
             self._show_detail(t)
+            self._set_status(f"Updated task \u201c{t.title}\u201d.")
 
     def _on_toggle_active(self, _w):
         if not self.selected_task:
@@ -561,6 +784,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self._populate_filters()
         self._refresh_tasks()
         self._show_detail(t)
+        self._set_status(
+            f"{'Activated' if t.active else 'Deactivated'} "
+            f"\u201c{t.title}\u201d.")
 
     def _on_delete_task(self, _w):
         if not self.selected_task:
@@ -586,6 +812,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.selected_task = None
             self._populate_filters()
             self._refresh_tasks()
+            self._set_status(f"Deleted task \u201c{t.title}\u201d.")
 
     def _on_record_run(self, _w):
         if not self.selected_task:
@@ -600,16 +827,30 @@ class MainWindow(Gtk.ApplicationWindow):
             self._populate_filters()
             self._refresh_tasks()
             self._show_detail(self.selected_task)
+            self._set_status(
+                f"Recorded run of \u201c{self.selected_task.title}\u201d "
+                f"on {data['run_date'].isoformat()}.")
 
-    # --- misc ------------------------------------------------------------
-    def _on_prefs(self, _mi):
+    # ==================================================================
+    # View toggles
+    # ==================================================================
+    def _on_toggle_sidebar(self, item):
+        self.filter_scroll.set_visible(item.get_active())
+
+    def _on_toggle_detail(self, item):
+        self.detail_pane.set_visible(item.get_active())
+
+    # ==================================================================
+    # Misc
+    # ==================================================================
+    def _on_preferences(self, _w):
         dlg = PreferencesDialog(self, self.config)
         dlg.run()
         dlg.destroy()
         self._populate_filters()
         self._refresh_tasks()
 
-    def _on_about(self, _mi):
+    def _on_about(self, _w):
         about = Gtk.AboutDialog(transient_for=self, modal=True)
         about.set_program_name(APP_NAME)
         about.set_version(__version__)
@@ -619,7 +860,27 @@ class MainWindow(Gtk.ApplicationWindow):
         about.run()
         about.destroy()
 
-    def _on_delete(self, _w, _e):
+    def _update_actions_sensitivity(self):
+        has_ws = self.workspace is not None
+        has_task = self.selected_task is not None
+        for w in (self.mi_close, self.mi_reload, self.mi_reveal, self.mi_add,
+                  self.tb_add, self.tb_reload):
+            w.set_sensitive(has_ws)
+        for w in (self.mi_record, self.mi_edit, self.mi_toggle, self.mi_delete,
+                  self.tb_record, self.tb_edit):
+            w.set_sensitive(has_ws and has_task)
+
+    def _update_title(self):
+        if self.workspace:
+            self.set_title(f"{APP_NAME} \u2014 {self.workspace.root.name}")
+        else:
+            self.set_title(APP_NAME)
+
+    def _set_status(self, text):
+        self.statusbar.pop(self._sb_ctx)
+        self.statusbar.push(self._sb_ctx, text)
+
+    def _on_close(self, _w, _e):
         alloc = self.get_allocation()
         self.config.window["width"] = alloc.width
         self.config.window["height"] = alloc.height

@@ -47,7 +47,7 @@ because the toolkit is fixed at import time.
 | Base class | `Gtk.Application` | `Adw.Application` (initialises libadwaita styling) |
 | Window built in | `do_activate` | `do_activate` |
 | Icon | `Gtk.Window.set_default_icon_name("appointment-soon")` in `do_startup` | window `set_icon_name`; `Adw.AboutWindow` gets `application_icon` |
-| Accelerators | (menu-driven; few) | installed in `do_startup` from an `ACCELS` dict, keyed by `win.*` action |
+| Accelerators | a `Gtk.AccelGroup` on the window; each menu item calls `add_accelerator`, so the shortcut shows beside its label | installed in `do_startup` from an `ACCELS` dict, keyed by `win.*` action |
 | WM class | `GLib.set_prgname("qdvc-logbook")` | same — both must match the `.desktop` `StartupWMClass` |
 
 Both use `Gio.ApplicationFlags.HANDLES_OPEN` and implement `do_open` to open a
@@ -55,25 +55,40 @@ workspace path passed on the command line.
 
 ## Actions, accelerators & the command layer
 
-GTK 3 wires buttons and menu items directly to handler methods, and builds its
-primary menu as a `Gtk.Menu` of `Gtk.MenuItem`s. GTK 4 follows the HIG command
-pattern: the window installs `Gio.SimpleAction`s (`win.open-workspace`,
-`win.add-task`, `win.record-run`, `win.reload`, `win.preferences`, `win.quit`,
-…) via `_install_actions`, header buttons use `set_action_name`, the primary
-menu is a `Gio.Menu`, and the application binds accelerators to those action
-names. One action then drives a button, a menu item, and a shortcut together.
+The two toolkits take opposite houses here, on purpose. **GTK 3 uses the classic
+GNOME 2-era command surface**: a `Gtk.MenuBar` with File / Edit / Task / View /
+Help menus built from `Gtk.MenuItem`s (via a small `_menu_item` helper that puts
+a themed `Gtk.Image` beside the label without the deprecated
+`Gtk.ImageMenuItem`), a `Gtk.Toolbar` of `Gtk.ToolButton`s in
+`BOTH_HORIZ` (icon-beside-label) style, and a `Gtk.AccelGroup` on the window so
+Ctrl+O, Ctrl+N, Ctrl+Enter, F2, F5, and so on appear next to their menu items.
+Menu items and tool buttons connect straight to handler methods, and
+`_update_actions_sensitivity()` enables or greys them as a workspace and a task
+become selected.
+
+**GTK 4 follows the modern HIG command pattern** instead: the window installs
+`Gio.SimpleAction`s (`win.open-workspace`, `win.add-task`, `win.record-run`,
+`win.reload`, `win.preferences`, `win.quit`, …) via `_install_actions`, header
+buttons use `set_action_name`, the primary menu is a `Gio.Menu`, and the
+application binds accelerators to those action names. One action then drives a
+button, a menu item, and a shortcut together.
 
 ## Window shell & the three-pane layout
 
 | Concern | GTK 3 | GTK 4 / libadwaita |
 |---|---|---|
-| Window | `Gtk.ApplicationWindow` + `Gtk.HeaderBar` (via `set_titlebar`) | `Adw.ApplicationWindow` + `Adw.ToolbarView` + `Adw.HeaderBar` |
+| Window | `Gtk.ApplicationWindow` with the **server-side title bar** (no `Gtk.HeaderBar`); `set_position(CENTER)` | `Adw.ApplicationWindow` + `Adw.ToolbarView` + `Adw.HeaderBar` (client-side) |
+| Top chrome | a vertical `Gtk.Box`: `Gtk.MenuBar` → `Gtk.Toolbar` → work area → `Gtk.Statusbar` | `Adw.HeaderBar` with title-bar buttons + a primary menu button |
 | Overall split | `Gtk.Paned` (filters) → nested `Gtk.Paned` (list \| detail) | `Adw.OverlaySplitView` (sidebar = filters) whose content is a `Gtk.Paned` (list \| detail) |
 | Empty state | a `Gtk.InfoBar` shown until a workspace opens | an `Adw.Banner` revealed until a workspace opens |
+| Feedback | a `Gtk.Statusbar` at the foot (`_set_status`) reports opens, saves, records | transient states shown inline; no persistent status bar |
 | Adding children | `container.add(child)` / `pack_start` | `set_child` / `append`; `Adw.ToolbarView.add_top_bar` for headers |
 
-The GTK 4 sidebar is a first-class `Adw.OverlaySplitView` region (collapsible,
-HIG-friendly) rather than just the first pane of a `Gtk.Paned`.
+The GTK 3 window is intentionally the traditional desktop shape — title bar,
+menubar, toolbar, statusbar — matching the sibling QDVC apps. The GTK 4 sidebar,
+by contrast, is a first-class `Adw.OverlaySplitView` region (collapsible,
+HIG-friendly) rather than the first pane of a `Gtk.Paned`, and window controls
+live in the client-side header bar.
 
 ## The filter sidebar
 
